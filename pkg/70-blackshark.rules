@@ -1,5 +1,8 @@
 # Razer BlackShark V3 Pro (PC and Xbox) — grant access to the HID interface without root.
 # The daemon (blacksharkd) opens /dev/hidraw* directly via hidapi.
+#
+# The file number matters: TAG+="uaccess" only takes effect if it is set before
+# systemd's 73-seat-late.rules applies the per-user ACL, so this must sort below 73.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0577|0a55", TAG+="uaccess", MODE="0660", GROUP="users"
 
 # Razer BlackShark V2 X HyperSpeed (V2 HS) — grant access to the HID interface without root.

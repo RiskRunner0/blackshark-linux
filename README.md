@@ -114,7 +114,7 @@ blackshark-ctl / -tray / -gui ──D-Bus (net.blackshark1, session bus)──> 
 `blacksharkd` is the only process that touches `/dev/hidraw*`; everything else talks to it over D-Bus.
 Crates live in `crates/` (`protocol`, `device`, `blackshark-client`, `blacksharkd`, and the three front ends).
 
-The udev rule (`pkg/99-blackshark.rules`) matches the USB IDs below, tags the device `uaccess` and grants the
+The udev rule (`pkg/70-blackshark.rules`) matches the USB IDs below, tags the device `uaccess` and grants the
 `users` group access. The control interface takes 64-byte reports (report ID `0x02`) in Razer's custom protocol.
 
 ## Supported headsets

@@ -115,8 +115,13 @@ ok
 # ---------------------------------------------------------------------------
 
 info "Installing udev rule (requires sudo)"
-sudo install -m644 "${REPO_DIR}/pkg/99-blackshark.rules" "${UDEV_DIR}/99-blackshark.rules"
-echo "    ${UDEV_DIR}/99-blackshark.rules"
+sudo install -m644 "${REPO_DIR}/pkg/70-blackshark.rules" "${UDEV_DIR}/70-blackshark.rules"
+echo "    ${UDEV_DIR}/70-blackshark.rules"
+# Releases before 0.1.8 installed it as 99-, where the uaccess tag came too late to apply.
+if [[ -e "${UDEV_DIR}/99-blackshark.rules" ]]; then
+    sudo rm -f "${UDEV_DIR}/99-blackshark.rules"
+    echo "    removed old ${UDEV_DIR}/99-blackshark.rules"
+fi
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 echo "    udev rules reloaded"

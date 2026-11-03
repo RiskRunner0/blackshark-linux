@@ -52,7 +52,11 @@ done
 (( found )) || echo "no hidraw node found: dongle not plugged in, or udev rule not applied (replug the dongle)"
 
 section "udev rule"
-run cat /etc/udev/rules.d/99-blackshark.rules
+found_rule=0
+for r in /etc/udev/rules.d/70-blackshark.rules /etc/udev/rules.d/99-blackshark.rules; do
+    [[ -e "$r" ]] && { run cat "$r"; found_rule=1; }
+done
+(( found_rule )) || echo "no blackshark udev rule installed"
 
 section "audio devices"
 (pactl list short sinks 2>/dev/null | grep -i -E 'razer|blackshark') || echo "no BlackShark audio sink (headset audio path not up?)"
