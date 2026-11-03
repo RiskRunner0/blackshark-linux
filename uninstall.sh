@@ -40,8 +40,10 @@ for dir in "${BIN_DIRS[@]}"; do
     done
 done
 
-UDEV=/etc/udev/rules.d/99-blackshark.rules
-[[ -e "$UDEV" ]] && need_sudo+=("$UDEV")
+# 70- since 0.1.8; 99- in earlier releases.
+for UDEV in /etc/udev/rules.d/70-blackshark.rules /etc/udev/rules.d/99-blackshark.rules; do
+    [[ -e "$UDEV" ]] && need_sudo+=("$UDEV")
+done
 
 if (( ${#need_sudo[@]} )); then
     info "Removing system files (requires sudo)"
