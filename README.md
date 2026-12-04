@@ -63,12 +63,45 @@ journalctl --user -u blacksharkd -f
 | `cannot open dongle: ... not visible` | Dongle unplugged, or no permission on `/dev/hidraw*`. Replug it after installing. |
 | `cannot open dongle: ... no HID interface 5` | Different interface layout on your firmware. Please open an issue. |
 | `waiting for headset ...` | Dongle is fine but the headset isn't answering. See below. |
+| `dongle itself is not responding` | The dongle is mute, not the headset. On the Xbox edition (`1532:0a55`) this is almost always the missing USB quirk — see below. |
 | `headset connected` | Working. |
 
 If it's stuck on "waiting for headset", the dongle isn't linked to the headset (audio can still play,
 because the dongle is also a USB sound card). Check that the headset is on, in 2.4GHz mode (green LED,
 not white/Bluetooth), and on firmware 1.3.x+. If it lost its pairing, re-pair it with Razer's pairing
 tool on Windows ([#7](https://github.com/RiskRunner0/blackshark-linux/issues/7)).
+
+### Xbox receiver (`1532:0a55`) stays mute
+
+Symptom: the log reaches `dongle opened, waiting for wireless link`, then every attempt logs
+`dongle itself is not responding`, while audio plays fine and a replug changes nothing. The headset may
+be on, linked and at full charge.
+
+The Xbox receiver does not serve the control interface at all until it has been enumerated with the
+255-byte configuration-descriptor workaround. Select it with a USB quirk — on the kernel command line
+for a permanent fix:
+
+```
+usbcore.quirks=1532:0a55:r
+```
+
+or at runtime, followed by a physical replug so the dongle re-enumerates:
+
+```bash
+echo 1532:0a55:r | sudo tee /sys/module/usbcore/parameters/quirks
+```
+
+Check that it took effect — the device's own attribute must gain the `0x80000` bit:
+
+```bash
+cat /sys/bus/usb/devices/*/quirks          # 0x80000 on the right device
+```
+
+Measured here on `1532:0a55`, firmware 1.4.4.0, headset linked: without the quirk, both `blacksharkd`
+and a raw report-`0x02` probe receive **zero** bytes on endpoint `0x84`; with the quirk applied at
+enumeration, `blackshark-ctl status` returns the real battery level and the daemon restores the saved
+config normally. The audio interface is unaffected either way.
+
 
 When opening an issue, attach the output of:
 

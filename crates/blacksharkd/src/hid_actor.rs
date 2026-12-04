@@ -299,11 +299,23 @@ fn log_dongle_probe(dev: &HidDevice, attempt: u32) {
             edition = r.args().first().copied().unwrap_or(0),
             "dongle responds, headset does not (headset off, out of range, or not paired to this dongle)"
         ),
-        Err(e) if is_link_down(&e) => warn!(
-            attempt,
-            "dongle itself is not responding; unplug the dongle for ~10s and plug it back in \
-             (a reboot is not enough, USB power stays on)"
-        ),
+        Err(e) if is_link_down(&e) => {
+            if xbox_quirk_missing() {
+                warn!(
+                    attempt,
+                    "dongle itself is not responding; this Xbox receiver (1532:0a55) needs the USB \
+                     config-descriptor quirk before it answers on interface 5: add \
+                     usbcore.quirks=1532:0a55:r to the kernel command line (or write it to \
+                     /sys/module/usbcore/parameters/quirks) and replug the dongle so it re-enumerates"
+                )
+            } else {
+                warn!(
+                    attempt,
+                    "dongle itself is not responding; unplug the dongle for ~10s and plug it back in \
+                     (a reboot is not enough, USB power stays on)"
+                )
+            }
+        }
         Err(e) => warn!(attempt, "dongle probe failed: {e:#}"),
     }
 }
@@ -312,6 +324,38 @@ fn log_dongle_probe(dev: &HidDevice, attempt: u32) {
 /// as opposed to an I/O failure on the hidraw handle.
 fn is_link_down(e: &anyhow::Error) -> bool {
     e.downcast_ref::<device::NoResponse>().is_some()
+}
+
+/// True when the re-enumeration probe failed without the link being down, but the
+/// dongle is plugged in without the quirk that its type needs.
+///
+/// The Xbox edition (`1532:0a55`) answers nothing on interface 5 — not even the
+/// dongle's own edition query — until the dongle has been enumerated with the
+/// 255-byte config-descriptor workaround that `usbcore.quirks=…:r` selects. A
+/// replug alone does not help, so point the user at the real fix instead of
+/// repeating advice that cannot work.
+fn xbox_quirk_missing() -> bool {
+    let xbox_present = std::fs::read_dir("/sys/bus/usb/devices")
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let dir = entry.path();
+                let read = |name: &str| {
+                    std::fs::read_to_string(dir.join(name))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                };
+                read("idVendor") == "1532" && read("idProduct") == "0a55"
+            })
+        })
+        .unwrap_or(false);
+    if !xbox_present {
+        return false;
+    }
+    let applied = std::fs::read_to_string("/sys/module/usbcore/parameters/quirks")
+        .map(|list| list.split(',').any(|entry| entry.trim() == "1532:0a55:r"))
+        .unwrap_or(true);
+    !applied
 }
 
 /// True when the hidraw handle itself failed (dongle unplugged) and must be reopened.
