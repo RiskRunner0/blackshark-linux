@@ -10,7 +10,7 @@ Controls sidetone, EQ presets, ANC and power savings without Razer Synapse or Wi
 - Sidetone (0–15), EQ presets (9), ANC (on/off, level 1–4), power-savings timeout
 - Battery percentage and charging state
 - Settings persist in `~/.config/blackshark/config.toml` and are restored on reconnect
-- System tray, settings GUI and a scriptable CLI (`status --json` for waybar)
+- System tray, settings GUI and a scriptable CLI (`status` prints JSON for waybar)
 
 ![System tray menu with headset controls and daemon status](assets/tray_icon.png)
 
@@ -37,7 +37,7 @@ To remove everything: `./uninstall.sh` (add `--purge` to also delete your settin
 ## Usage
 
 ```bash
-blackshark-ctl status [--json]
+blackshark-ctl status                         # JSON
 blackshark-ctl battery
 blackshark-ctl sidetone <0-15>
 blackshark-ctl eq <0-8>                       # 0 = Flat

@@ -86,6 +86,9 @@ fn run(
                     if let Some(d) = try_open(&mut open_err_logged) {
                         dev = Some(d);
                         device_ready = false;
+                        // Probe the new handle now; the old schedule may be minutes away
+                        // when the handle was dropped by a failed Set* (e.g. after a replug).
+                        next_battery_poll = Instant::now();
                     }
                 }
                 if Instant::now() >= next_battery_poll {
