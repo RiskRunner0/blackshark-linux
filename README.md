@@ -1,6 +1,7 @@
 # blackshark-ctl
 
-Linux userspace driver for the **Razer BlackShark V3 Pro** wireless headset (PC and Xbox editions).
+Linux userspace driver for the **Razer BlackShark V3 Pro** wireless headset (PC and Xbox editions)
+and the non-Pro **BlackShark V3** (RZ04-0541, battery/charging/sidetone/EQ; it has no ANC).
 Controls sidetone, EQ presets, ANC and power savings without Razer Synapse or Windows.
 
 ![Device tab showing battery, connection status and audio controls](assets/Device_page.png)
@@ -92,7 +93,7 @@ blackshark-ctl / -tray / -gui ──D-Bus (net.blackshark1, session bus)──> 
 `blacksharkd` is the only process that touches `/dev/hidraw*`; everything else talks to it over D-Bus.
 Crates live in `crates/` (`protocol`, `device`, `blackshark-client`, `blacksharkd`, and the three front ends).
 
-The udev rule (`pkg/99-blackshark.rules`) matches USB `1532:0577` (PC) and `1532:0a55` (Xbox), tags the
+The udev rule (`pkg/99-blackshark.rules`) matches USB `1532:0577` (PC), `1532:0a55` (Xbox) and `1532:057a` (BlackShark V3), tags the
 device `uaccess` and grants the `users` group access. The control interface is HID interface 5
 (64-byte reports, report ID `0x02`) using Razer's custom protocol.
 

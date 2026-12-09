@@ -13,6 +13,7 @@ const VID: u16 = 0x1532;
 const PIDS: &[u16] = &[
     0x0577, // BlackShark V3 Pro
     0x0a55, // BlackShark V3 Pro for Xbox
+    0x057a, // BlackShark V3 (RZ04-0541, dongle RC30-0540)
 ];
 
 /// Open the BlackShark V3 Pro HID device.
@@ -42,11 +43,11 @@ pub fn open() -> Result<HidDevice> {
 
     match target {
         None if seen.is_empty() => bail!(
-            "BlackShark V3 Pro (1532:0577 or 1532:0a55 Xbox) not visible to hidapi — is the dongle plugged in, \
+            "BlackShark V3 / V3 Pro (1532:0577, 1532:0a55 Xbox or 1532:057a) not visible to hidapi — is the dongle plugged in, \
              and does your user have access to /dev/hidraw* (udev rule installed, dongle replugged)?"
         ),
         None => bail!(
-            "BlackShark V3 Pro found but has no HID interface 5 (saw: {}) — \
+            "BlackShark V3 dongle found but has no HID interface 5 (saw: {}) — \
              firmware may use a different interface layout; please report this",
             seen.join(", ")
         ),
