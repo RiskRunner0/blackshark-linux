@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use hidapi::{HidApi, HidDevice};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info};
@@ -85,6 +86,51 @@ impl std::error::Error for NoResponse {}
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const BUSY_RETRIES: u32 = 3;
 
+/// Last unsolicited charging notification seen (0 = not charging, 1 = charging,
+/// 0xff = none pending). Set by `drain`/`read_response`/`poll_pushes`, consumed by
+/// `take_charging_push`.
+static CHARGING_PUSH: AtomicU8 = AtomicU8::new(0xff);
+
+/// Unsolicited "charging state changed" report: sub=0x02, class=0x2a, cmd=0x01,
+/// args[0]=1/0 (see kernel/hid-blackshark.c). Synapse reacts to this instantly.
+fn note_push(buf: &[u8]) -> bool {
+    if buf.len() == REPORT_LEN
+        && buf[0] == 0x02
+        && buf[11] == 0x02
+        && buf[10] == 0x2a
+        && buf[12] == 0x01
+    {
+        let charging = buf[13] != 0;
+        info!(charging, "charging push from headset");
+        CHARGING_PUSH.store(charging as u8, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+/// Take the most recent charging push, if one arrived since the last call.
+pub fn take_charging_push() -> Option<bool> {
+    match CHARGING_PUSH.swap(0xff, Ordering::SeqCst) {
+        0xff => None,
+        v => Some(v != 0),
+    }
+}
+
+/// Non-blocking: process every report currently queued (pushes are recorded,
+/// everything else is dropped). Cheap enough to call every second.
+pub fn poll_pushes(dev: &HidDevice) -> Result<()> {
+    let mut buf = [0u8; REPORT_LEN];
+    loop {
+        let n = dev.read_timeout(&mut buf, 0).context("HID read failed")?;
+        if n == 0 {
+            return Ok(());
+        }
+        if !note_push(&buf[..n]) {
+            debug!(rx = %hex(&buf[..n.min(16)]), "ignoring queued report");
+        }
+    }
+}
+
 /// Discard any reports already queued on the interrupt IN endpoint.
 ///
 /// The headset pushes unsolicited reports (e.g. charging-state changes), which would
@@ -94,6 +140,9 @@ fn drain(dev: &HidDevice) {
     while let Ok(n) = dev.read_timeout(&mut buf, 0) {
         if n == 0 {
             break;
+        }
+        if note_push(&buf[..n]) {
+            continue;
         }
         // A late reply to an earlier timed-out command shows up here — worth seeing.
         debug!(rx = %hex(&buf[..n.min(16)]), "discarding queued report");
@@ -119,6 +168,9 @@ fn read_response(dev: &HidDevice, request: &Report) -> Result<Option<Report>> {
         }
         if n != REPORT_LEN {
             debug!(len = n, "ignoring short report");
+            continue;
+        }
+        if note_push(&buf[..n]) {
             continue;
         }
         if buf[10] == class && buf[11] == 0x01 {
@@ -164,4 +216,48 @@ pub fn send(dev: &HidDevice, report: &Report) -> Result<Report> {
         }
     }
     bail!("device busy")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(class: u8, sub: u8, cmd: u8, arg: u8) -> [u8; REPORT_LEN] {
+        let mut b = [0u8; REPORT_LEN];
+        b[0] = 0x02;
+        b[10] = class;
+        b[11] = sub;
+        b[12] = cmd;
+        b[13] = arg;
+        b
+    }
+
+    // One test so the shared static isn't raced by parallel test threads.
+    #[test]
+    fn charging_push_detection() {
+        let _ = take_charging_push();
+        assert_eq!(take_charging_push(), None);
+
+        assert!(note_push(&push(0x2a, 0x02, 0x01, 0x01)));
+        assert_eq!(take_charging_push(), Some(true));
+        assert_eq!(take_charging_push(), None, "push is consumed");
+
+        assert!(note_push(&push(0x2a, 0x02, 0x01, 0x00)));
+        assert_eq!(take_charging_push(), Some(false));
+
+        // latest push wins
+        note_push(&push(0x2a, 0x02, 0x01, 0x00));
+        note_push(&push(0x2a, 0x02, 0x01, 0x01));
+        assert_eq!(take_charging_push(), Some(true));
+
+        // responses (sub=0x01), other classes/cmds, wrong report id and short reads are not pushes
+        assert!(!note_push(&push(0x2a, 0x01, 0x00, 0x01)));
+        assert!(!note_push(&push(0x21, 0x02, 0x01, 0x01)));
+        assert!(!note_push(&push(0x2a, 0x02, 0x00, 0x01)));
+        let mut bad_id = push(0x2a, 0x02, 0x01, 0x01);
+        bad_id[0] = 0x01;
+        assert!(!note_push(&bad_id));
+        assert!(!note_push(&push(0x2a, 0x02, 0x01, 0x01)[..16]));
+        assert_eq!(take_charging_push(), None);
+    }
 }

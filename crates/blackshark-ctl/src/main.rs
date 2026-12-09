@@ -129,6 +129,7 @@ async fn main() -> Result<()> {
 struct Status {
     connected: bool,
     battery_percentage: u8,
+    charging: bool,
     eq_preset: u8,
     sidetone: u8,
     anc_enabled: bool,
@@ -141,6 +142,7 @@ async fn cmd_status(proxy: &HeadsetProxy<'_>) -> Result<()> {
     let status = Status {
         connected: proxy.connected().await?,
         battery_percentage: proxy.battery_percentage().await?,
+        charging: proxy.charging().await?,
         eq_preset: proxy.eq_preset().await?,
         sidetone: proxy.sidetone().await?,
         anc_enabled: proxy.anc_enabled().await?,

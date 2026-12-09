@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -45,6 +46,8 @@ pub enum HidCommand {
     ApplyConfig { config: Config },
     /// Periodic wakeup sent by a tokio timer — drives reconnect + battery poll.
     Tick,
+    /// Fast (1 s) non-blocking check for unsolicited headset reports (charging pushes).
+    PollPushes,
 }
 
 // ---------------------------------------------------------------------------
@@ -52,6 +55,34 @@ pub enum HidCommand {
 // ---------------------------------------------------------------------------
 
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// While charging the percentage moves ~1 %/min, so poll faster to keep the UI current.
+const BATTERY_POLL_INTERVAL_CHARGING: Duration = Duration::from_secs(60);
+/// Fallback charging poll for firmware that never sends pushes; stops once a push is seen.
+const CHARGING_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Give up on the cls=0x2a charging query after this many consecutive failures, so
+/// firmware that ignores it can't stall the actor with repeated response timeouts.
+const CHARGING_QUERY_MAX_FAILURES: u8 = 3;
+
+/// Charging-query bookkeeping, reset whenever the headset (re)connects.
+static CHARGING_PRIMED: AtomicBool = AtomicBool::new(false);
+static CHARGING_FAILURES: AtomicU8 = AtomicU8::new(0);
+
+fn reset_charging_query() {
+    CHARGING_PRIMED.store(false, Ordering::Relaxed);
+    CHARGING_FAILURES.store(0, Ordering::Relaxed);
+}
+
+fn charging_query_enabled() -> bool {
+    CHARGING_FAILURES.load(Ordering::Relaxed) < CHARGING_QUERY_MAX_FAILURES
+}
+
+fn battery_poll_interval(state_tx: &watch::Sender<SharedState>) -> Duration {
+    if state_tx.borrow().charging {
+        BATTERY_POLL_INTERVAL_CHARGING
+    } else {
+        BATTERY_POLL_INTERVAL
+    }
+}
 
 /// Spawn the HID actor on a dedicated OS thread.
 ///
@@ -78,21 +109,65 @@ fn run(
     let mut next_battery_poll = Instant::now(); // poll immediately on first tick
     let mut device_ready = false; // true after first successful battery poll
     let mut rf_wait_count: u32 = 0;
+    let mut pushes_seen = false;
+    let mut next_charging_poll = Instant::now();
 
     while let Some(cmd) = rx.blocking_recv() {
         match cmd {
+            HidCommand::PollPushes => {
+                if let (true, Some(d)) = (device_ready, &dev) {
+                    if let Err(e) = device::poll_pushes(d) {
+                        if is_io_error(&e) {
+                            warn!("dongle gone while polling pushes: {e:#}");
+                            dev = None;
+                            device_ready = false;
+                            reset_charging_query();
+                            state_tx.send_modify(|s| s.connected = false);
+                        }
+                    }
+                }
+                if let Some(c) = device::take_charging_push() {
+                    pushes_seen = true;
+                    state_tx.send_if_modified(|s| {
+                        let changed = s.charging != c;
+                        s.charging = c;
+                        changed
+                    });
+                    // percentage jumps when the charger is attached/removed — refresh soon
+                    next_battery_poll = Instant::now();
+                }
+            }
+
             HidCommand::Tick => {
+                if device_ready
+                    && !pushes_seen
+                    && charging_query_enabled()
+                    && Instant::now() >= next_charging_poll
+                {
+                    if let Some(d) = &dev {
+                        next_charging_poll = Instant::now() + CHARGING_POLL_INTERVAL;
+                        if let Some(c) = query_charging(d) {
+                            state_tx.send_if_modified(|s| {
+                                let changed = s.charging != c;
+                                s.charging = c;
+                                changed
+                            });
+                        }
+                    }
+                }
                 if dev.is_none() {
                     if let Some(d) = try_open(&mut open_err_logged) {
                         dev = Some(d);
                         device_ready = false;
+                        reset_charging_query();
                     }
                 }
                 if Instant::now() >= next_battery_poll {
                     if let Some(d) = &dev {
                         match query_battery(d) {
                             Ok(b) => {
-                                next_battery_poll = Instant::now() + BATTERY_POLL_INTERVAL;
+                                next_battery_poll =
+                                    Instant::now() + battery_poll_interval(&state_tx);
                                 debug!(
                                     percentage = b.percentage,
                                     charging = b.charging,
@@ -148,6 +223,7 @@ fn run(
                                 if device_ready {
                                     warn!("headset disconnected: {e}");
                                     device_ready = false;
+                                    reset_charging_query();
                                     rf_wait_count = 0;
                                     state_tx.send_modify(|s| s.connected = false);
                                 } else {
@@ -455,10 +531,54 @@ fn query_battery(dev: &HidDevice) -> Result<BatteryState> {
         "battery percentage out of range: {}",
         args[0]
     );
+    let percentage = args[0];
+    let mut charging = args[1] != 0x00;
+    // BlackShark V3 (057a) always reports args[1]=0 here; the real state comes from
+    // cls=0x2a (see kernel/hid-blackshark.c). Synapse primes it with two flag=0x00
+    // GETs first, otherwise the device may ignore the 0x2a query.
+    if let Some(c) = query_charging(dev) {
+        charging |= c;
+    }
     Ok(BatteryState {
-        percentage: args[0],
-        charging: args[1] != 0x00,
+        percentage,
+        charging,
     })
+}
+
+/// Read the charging state via cls=0x2a. Returns `None` if unsupported/unavailable.
+///
+/// The Synapse priming sequence (two flag=0x00 GETs) is sent once per connection.
+/// After `CHARGING_QUERY_MAX_FAILURES` consecutive failures the query is skipped
+/// until the headset reconnects; charging pushes still update the state.
+fn query_charging(dev: &HidDevice) -> Option<bool> {
+    if !charging_query_enabled() {
+        return None;
+    }
+    if !CHARGING_PRIMED.swap(true, Ordering::Relaxed) {
+        let _ = device::send(
+            dev,
+            &Report::new_with_flags(0x61, 0x00, 0x02, 0x00, &[0x00]),
+        );
+        let _ = device::send(
+            dev,
+            &Report::new_with_flags(0x62, 0x00, 0x2a, 0x00, &[0x00]),
+        );
+    }
+    match device::send(dev, &Report::new(0x63, 0x2a, 0x00, &[0x00])) {
+        Ok(r) => {
+            CHARGING_FAILURES.store(0, Ordering::Relaxed);
+            r.args().first().map(|&b| b != 0x00)
+        }
+        Err(e) => {
+            let n = CHARGING_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= CHARGING_QUERY_MAX_FAILURES {
+                info!("charging query unsupported or failing ({e:#}); disabled until reconnect");
+            } else {
+                debug!(attempt = n, "charging query failed: {e:#}");
+            }
+            None
+        }
+    }
 }
 
 fn set_anc(dev: &HidDevice, enabled: bool, level: u8) -> Result<()> {

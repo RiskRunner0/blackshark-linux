@@ -128,6 +128,12 @@ impl HeadsetInterface {
         self.state_rx.borrow().battery_pct
     }
 
+    /// Cached charging state (updated by headset push or poll).
+    #[zbus(property)]
+    async fn charging(&self) -> bool {
+        self.state_rx.borrow().charging
+    }
+
     /// Cached sidetone level (0–15).
     #[zbus(property)]
     async fn sidetone(&self) -> u8 {

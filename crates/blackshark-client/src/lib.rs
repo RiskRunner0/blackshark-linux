@@ -44,6 +44,9 @@ pub trait Headset {
     #[zbus(property)]
     fn battery_percentage(&self) -> zbus::Result<u8>;
 
+    #[zbus(property)]
+    fn charging(&self) -> zbus::Result<bool>;
+
     /// Cached sidetone level (0–15).
     #[zbus(property)]
     fn sidetone(&self) -> zbus::Result<u8>;

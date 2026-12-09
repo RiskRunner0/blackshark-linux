@@ -74,6 +74,22 @@ async fn main() -> Result<()> {
         }
     });
 
+    // Fast push poll → charging state within ~1 s, like Synapse.
+    let push_tx = cmd_tx.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            interval.tick().await;
+            if push_tx
+                .send(hid_actor::HidCommand::PollPushes)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
     // Debounced config writer + apply-to-device task.
     let apply_tx = cmd_tx.clone();
     tokio::spawn(async move {
@@ -135,7 +151,9 @@ async fn main() -> Result<()> {
             let ctxt = iface_ref.signal_emitter();
 
             // Battery signal
-            if state.connected && state.battery_pct != prev.battery_pct {
+            if state.connected
+                && (state.battery_pct != prev.battery_pct || state.charging != prev.charging)
+            {
                 dbus::HeadsetInterface::battery_changed(ctxt, state.battery_pct, state.charging)
                     .await
                     .ok();
@@ -148,6 +166,9 @@ async fn main() -> Result<()> {
             }
             if state.battery_pct != prev.battery_pct {
                 changed.insert("BatteryPercentage", Variant::from(state.battery_pct));
+            }
+            if state.charging != prev.charging {
+                changed.insert("Charging", Variant::from(state.charging));
             }
             if state.sidetone != prev.sidetone {
                 changed.insert("Sidetone", Variant::from(state.sidetone));
