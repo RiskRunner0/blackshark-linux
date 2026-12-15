@@ -53,6 +53,15 @@ pub enum HidCommand {
 
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// After the RF link comes up the headset ACKs Set commands but throws them
+/// away for the first few seconds (measured on the V3 Pro Xbox: a restore sent
+/// 37 ms after "headset connected" reads back as untouched, the same writes
+/// 20 s later stick). So the post-connect restore is deferred, then verified
+/// against the device read-back and retried when it did not take.
+const RESTORE_SETTLE: Duration = Duration::from_secs(6);
+const RESTORE_RETRY: Duration = Duration::from_secs(4);
+const RESTORE_ATTEMPTS: u8 = 3;
+
 /// Spawn the HID actor on a dedicated OS thread.
 ///
 /// `HidDevice` is not `Send`, so all HID I/O stays on this thread.
@@ -78,10 +87,39 @@ fn run(
     let mut next_battery_poll = Instant::now(); // poll immediately on first tick
     let mut device_ready = false; // true after first successful battery poll
     let mut rf_wait_count: u32 = 0;
+    // Post-connect restore is deferred until the link has settled; see RESTORE_SETTLE.
+    let mut restore_at: Option<Instant> = None;
+    let mut restore_left: u8 = RESTORE_ATTEMPTS;
 
     while let Some(cmd) = rx.blocking_recv() {
         match cmd {
             HidCommand::Tick => {
+                // Deferred post-connect restore: once the link has settled, apply
+                // the config, verify it against the device and retry what did not
+                // stick (the headset ignores everything written too early).
+                if let Some(at) = restore_at {
+                    if Instant::now() >= at {
+                        restore_at = None;
+                        if let Some(d) = &dev {
+                            restore_config(d, &initial_config);
+                            let matched = sync_from_device(d, &initial_config, &state_tx);
+                            if matched {
+                                info!("config restored to the headset");
+                            } else if restore_left > 1 {
+                                restore_left -= 1;
+                                restore_at = Some(Instant::now() + RESTORE_RETRY);
+                                warn!(
+                                    attempts_left = restore_left - 1,
+                                    "config did not take on the headset; retrying"
+                                );
+                            } else {
+                                warn!(
+                                    "config still differs from the device after {RESTORE_ATTEMPTS} attempts"
+                                );
+                            }
+                        }
+                    }
+                }
                 if dev.is_none() {
                     if let Some(d) = try_open(&mut open_err_logged) {
                         dev = Some(d);
@@ -117,8 +155,15 @@ fn run(
                                         s.charging = b.charging;
                                         s.firmware_version = firmware;
                                     });
-                                    restore_config(d, &initial_config);
-                                    sync_from_device(d, &initial_config, &state_tx);
+                                    // Not now: the headset drops writes for a few
+                                    // seconds after link-up. Arm the deferred restore
+                                    // and let the next ticks do it, verified.
+                                    restore_left = RESTORE_ATTEMPTS;
+                                    restore_at = Some(Instant::now() + RESTORE_SETTLE);
+                                    info!(
+                                        delay_secs = RESTORE_SETTLE.as_secs(),
+                                        "deferring config restore until the link settles"
+                                    );
                                 } else {
                                     state_tx.send_modify(|s| {
                                         // A failed Set* may have cleared this while the
@@ -393,8 +438,9 @@ fn restore_config(dev: &HidDevice, config: &Config) {
 
 /// Read sidetone, ANC and auto power-off back from the headset and publish them,
 /// so D-Bus/`status` show what the device actually has rather than what we sent.
-/// Warns when a value differs from `expected` (a restore that didn't take).
-fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender<SharedState>) {
+/// Warns when a value differs from `expected` and returns `false` in that case,
+/// so the caller can retry a restore that did not take.
+fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender<SharedState>) -> bool {
     let sidetone = query_sidetone(dev)
         .inspect_err(|e| warn!("sidetone read failed: {e:#}"))
         .ok();
@@ -406,17 +452,21 @@ fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender
         .ok();
     debug!(?sidetone, ?anc, ?power_off, "read back device state");
 
+    let mut matched = true;
     if sidetone.is_some_and(|v| v != expected.sidetone) {
         warn!(device = ?sidetone, config = expected.sidetone, "sidetone on device differs from config");
+        matched = false;
     }
     if anc.is_some_and(|(on, lvl)| on != expected.anc_enabled || (on && lvl != expected.anc_level))
     {
         warn!(device = ?anc, config_enabled = expected.anc_enabled, config_level = expected.anc_level,
               "ANC on device differs from config");
+        matched = false;
     }
     if power_off.is_some_and(|v| v != expected.power_savings_minutes) {
         warn!(device = ?power_off, config = expected.power_savings_minutes,
               "auto power-off on device differs from config");
+        matched = false;
     }
 
     state_tx.send_modify(|s| {
@@ -431,6 +481,7 @@ fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender
             s.power_savings_minutes = v;
         }
     });
+    matched
 }
 
 /// Run `f` with the current device, clearing it on I/O failure.
