@@ -3,6 +3,9 @@
 # Usage: ./diagnose.sh > blackshark-diagnostics.txt   (then attach it to the issue)
 # Contains no secrets; review before posting if you like.
 
+# USB product IDs of supported dongles (vendor 1532).
+PIDS=(0577 0a55 0565)  # V3 Pro, V3 Pro Xbox, V2 HS
+
 section() { printf '\n===== %s =====\n' "$*"; }
 run() { printf '$ %s\n' "$*"; "$@" 2>&1; }
 
@@ -21,17 +24,18 @@ command -v blackshark-ctl >/dev/null && run blackshark-ctl --version
 
 section "usb (Razer devices)"
 lsusb 2>/dev/null | grep -i 1532 || echo "no Razer USB devices found"
-for pid in 0577 0a55; do
-    lsusb -d "1532:$pid" -v 2>/dev/null | grep -E 'bcdDevice|iProduct|bInterfaceNumber|bInterfaceClass' | sort -u
+for pid in "${PIDS[@]}"; do
+    lsusb -d "1532:$pid" -v 2>/dev/null | grep -E 'bcdDevice|iProduct|bInterfaceNumber|bInterfaceClass|bEndpointAddress'
 done
 
-section "hidraw nodes for 1532:0577 / 1532:0a55"
+section "hidraw nodes for supported dongles (1532:${PIDS[*]})"
 found=0
+pid_re=$(IFS='|'; echo "${PIDS[*]}")  # 0577|0a55|...
 for n in /dev/hidraw*; do
     props=$(udevadm info -q property "$n" 2>/dev/null)
-    grep -qE '^ID_MODEL_ID=(0577|0a55)$' <<<"$props" || continue
+    grep -qE "^ID_MODEL_ID=($pid_re)$" <<<"$props" || continue
     found=1
-    echo "$n iface=$(grep ID_USB_INTERFACE_NUM <<<"$props" | cut -d= -f2)"
+    echo "$n pid=$(grep ID_MODEL_ID= <<<"$props" | cut -d= -f2) iface=$(grep ID_USB_INTERFACE_NUM <<<"$props" | cut -d= -f2)"
     ls -l "$n"
     getfacl -p "$n" 2>/dev/null | grep -E '^(user|group):' || true
     [[ -r "$n" && -w "$n" ]] && echo "  access: OK" || echo "  access: DENIED for $(id -un)"
