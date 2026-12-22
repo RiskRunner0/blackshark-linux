@@ -80,7 +80,9 @@ pub fn spawn(
 fn run(
     mut rx: mpsc::Receiver<HidCommand>,
     state_tx: watch::Sender<SharedState>,
-    initial_config: Config,
+    // Latest known config, kept current by ApplyConfig so a reconnect restores
+    // what the user last chose rather than what was on disk at daemon start.
+    mut config: Config,
 ) {
     let mut open_err_logged = false;
     let mut dev: Option<HidDevice> = try_open(&mut open_err_logged);
@@ -101,20 +103,20 @@ fn run(
                     if Instant::now() >= at {
                         restore_at = None;
                         if let Some(d) = &dev {
-                            restore_config(d, &initial_config);
-                            let matched = sync_from_device(d, &initial_config, &state_tx);
+                            restore_config(d, &config);
+                            let matched = sync_from_device(d, &config, &state_tx);
                             if matched {
                                 info!("config restored to the headset");
                             } else if restore_left > 1 {
                                 restore_left -= 1;
                                 restore_at = Some(Instant::now() + RESTORE_RETRY);
                                 warn!(
-                                    attempts_left = restore_left - 1,
+                                    attempts_left = restore_left,
                                     "config did not take on the headset; retrying"
                                 );
                             } else {
                                 warn!(
-                                    "config still differs from the device after {RESTORE_ATTEMPTS} attempts"
+                                    "could not confirm the config on the device after {RESTORE_ATTEMPTS} attempts"
                                 );
                             }
                         }
@@ -124,6 +126,8 @@ fn run(
                     if let Some(d) = try_open(&mut open_err_logged) {
                         dev = Some(d);
                         device_ready = false;
+                        // Re-armed once the headset answers.
+                        restore_at = None;
                         // Probe the new handle now; the old schedule may be minutes away
                         // when the handle was dropped by a failed Set* (e.g. after a replug).
                         next_battery_poll = Instant::now();
@@ -196,6 +200,7 @@ fn run(
                                 if device_ready {
                                     warn!("headset disconnected: {e}");
                                     device_ready = false;
+                                    restore_at = None;
                                     rf_wait_count = 0;
                                     state_tx.send_modify(|s| s.connected = false);
                                 } else {
@@ -293,7 +298,8 @@ fn run(
                 let _ = reply.send(result);
             }
 
-            HidCommand::ApplyConfig { config } => {
+            HidCommand::ApplyConfig { config: new_config } => {
+                config = new_config;
                 if let Some(d) = &dev {
                     restore_config(d, &config);
                     sync_from_device(d, &config, &state_tx);
@@ -438,9 +444,13 @@ fn restore_config(dev: &HidDevice, config: &Config) {
 
 /// Read sidetone, ANC and auto power-off back from the headset and publish them,
 /// so D-Bus/`status` show what the device actually has rather than what we sent.
-/// Warns when a value differs from `expected` and returns `false` in that case,
-/// so the caller can retry a restore that did not take.
-fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender<SharedState>) -> bool {
+/// Warns when a value differs from `expected`. Returns `false` then, or when nothing
+/// could be read, so the caller can retry a restore that did not take.
+fn sync_from_device(
+    dev: &HidDevice,
+    expected: &Config,
+    state_tx: &watch::Sender<SharedState>,
+) -> bool {
     let sidetone = query_sidetone(dev)
         .inspect_err(|e| warn!("sidetone read failed: {e:#}"))
         .ok();
@@ -452,7 +462,9 @@ fn sync_from_device(dev: &HidDevice, expected: &Config, state_tx: &watch::Sender
         .ok();
     debug!(?sidetone, ?anc, ?power_off, "read back device state");
 
-    let mut matched = true;
+    // Reading nothing back verifies nothing. A single unreadable value is fine:
+    // some headsets lack a feature (e.g. no ANC on the V2 X HyperSpeed).
+    let mut matched = sidetone.is_some() || anc.is_some() || power_off.is_some();
     if sidetone.is_some_and(|v| v != expected.sidetone) {
         warn!(device = ?sidetone, config = expected.sidetone, "sidetone on device differs from config");
         matched = false;
