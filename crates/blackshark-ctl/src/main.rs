@@ -32,7 +32,8 @@ enum Command {
     Battery,
     /// Set Active Noise Cancellation
     Anc {
-        #[arg(value_name = "on|off", value_parser = parse_bool)]
+        // Explicit action: clap treats a bare `bool` field as a zero-value flag.
+        #[arg(value_name = "on|off", value_parser = parse_bool, action = clap::ArgAction::Set)]
         enabled: bool,
         /// ANC strength level (1–4)
         #[arg(value_name = "LEVEL", default_value = "4",
