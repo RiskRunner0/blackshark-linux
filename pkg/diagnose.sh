@@ -28,6 +28,15 @@ for pid in "${PIDS[@]}"; do
     lsusb -d "1532:$pid" -v 2>/dev/null | grep -E 'bcdDevice|iProduct|bInterfaceNumber|bInterfaceClass|bEndpointAddress'
 done
 
+section "usb config-descriptor quirk"
+echo "usbcore.quirks=$(cat /sys/module/usbcore/parameters/quirks 2>/dev/null)"
+for d in /sys/bus/usb/devices/*; do
+    [[ "$(cat "$d/idVendor" 2>/dev/null)" == 1532 ]] || continue
+    q=$(cat "$d/quirks" 2>/dev/null) || continue
+    (( q & 0x80000 )) && state="active" || state="NOT active"
+    echo "1532:$(cat "$d/idProduct") quirks=$q ($state)"
+done
+
 section "hidraw nodes for supported dongles (1532:${PIDS[*]})"
 found=0
 pid_re=$(IFS='|'; echo "${PIDS[*]}")  # 0577|0a55|...
