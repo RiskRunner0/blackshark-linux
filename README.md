@@ -120,64 +120,24 @@ RUST_LOG=blacksharkd=debug,blackshark_device=debug blacksharkd
 ## How it works
 
 ```
-blackshark-ctl  (CLI)  ──┐
-blackshark-tray (tray) ──┤  D-Bus: net.blackshark1 (session bus)
-blackshark-gui  (GUI)  ──┘
-                          │
-                    blacksharkd  (systemd user service)
-                          │
-                    /dev/hidraw*  (hidapi)
-                          │
-                    BlackShark headset dongle (USB)
+blackshark-ctl / -tray / -gui ──D-Bus (net.blackshark1, session bus)──> blacksharkd ──hidapi──> dongle (USB)
 ```
 
 `blacksharkd` is the only process that touches `/dev/hidraw*`; everything else talks to it over D-Bus.
 Crates live in `crates/` (`protocol`, `device`, `blackshark-client`, `blacksharkd`, and the three front ends).
 
-## Device info and udev
+The udev rule (`pkg/99-blackshark.rules`) matches the USB IDs below, tags the device `uaccess` and grants the
+`users` group access. The control interface takes 64-byte reports (report ID `0x02`) in Razer's custom protocol.
 
-- USB VID: `0x1532` (Razer USA, Ltd)
-- Supported PIDs:
-  - `0x0577` (Razer BlackShark V3 Pro)
-  - `0x0a55` (Razer BlackShark V3 Pro for Xbox)
-  - `0x0565` (Razer BlackShark V2 HS 2.4)
-- HID reports: 64 bytes, report ID `0x02`
-- Interface: HID control interface (interface 5 for V3 Pro, interface 3 for V2 HS)
-- Protocol: custom Razer HID (not HID++ or OpenRazer-compatible)
+## Supported headsets
 
-The udev rule in `pkg/99-blackshark.rules` grants the active local user and members
-of the `users` group read/write access to the headset's HID interface:
-
-```
-# Razer BlackShark V3 Pro (PC and Xbox)
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0577|0a55", TAG+="uaccess", MODE="0660", GROUP="users"
-# Razer BlackShark V2 HS 2.4
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0565", TAG+="uaccess", MODE="0660", GROUP="users"
-```
-
-Make sure your user is in the `users` group (`groups $USER`) if your session does not
-receive the `uaccess` ACL:
-
-```bash
-sudo usermod -aG users $USER
-# log out and back in, then re-run install.sh
-```
-
-## Device Support Matrix & Limitations
-
-| Feature | Razer BlackShark V3 Pro | Razer BlackShark V2 HS |
-| :--- | :---: | :---: |
-| **Connection & Battery** | Yes | Yes |
-| **Sidetone (Mic Monitoring)** | Yes | Yes (hardware support, volume can be low) |
-| **Power Savings (Auto Off)** | Yes | Yes |
-| **PipeWire Game/Chat Mix** | Yes | Yes (requires client-side routing) |
-| **Hardware EQ Presets** | Yes | No (dongle returns Timeout status) |
-| **Active Noise Cancellation** | Yes | No (no ANC hardware) |
-
-> [!NOTE]
-> For headsets with limited or missing hardware EQ support (like the V2 HS), use
-> **EasyEffects** on Linux for custom software equalization. Unsupported hardware settings
-> such as ANC produce a warning instead of disconnecting the V2 HS.
+| | V3 Pro (PC, Xbox) | V2 X HyperSpeed |
+|---|---|---|
+| USB ID | `1532:0577`, `1532:0a55` | `1532:0565` |
+| HID control interface | 5 | 3 |
+| Battery, sidetone, power savings | Yes | Yes (sidetone can be quiet) |
+| EQ presets | Yes (no effect reported on Xbox, [#43](https://github.com/RiskRunner0/blackshark-linux/issues/43)) | No, the dongle times out; use EasyEffects instead |
+| ANC | Yes | No ANC hardware |
 
 ## License
 

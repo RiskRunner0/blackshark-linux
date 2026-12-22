@@ -73,7 +73,7 @@ pub fn open() -> Result<HidDevice> {
     }
 }
 
-/// The device accepted the write but sent no matching response within the timeout.
+/// The device answered, but with a failure status (e.g. a feature it doesn't support).
 #[derive(Debug)]
 pub struct DeviceStatusError {
     pub status: ResponseStatus,
@@ -92,7 +92,7 @@ impl std::fmt::Display for DeviceStatusError {
 
 impl std::error::Error for DeviceStatusError {}
 
-/// Send a report and read back the response.
+/// The device accepted the write but sent no matching response within the timeout.
 ///
 /// Distinct from an I/O error: the hidraw handle is still valid, but the dongle's
 /// wireless link to the headset is not up (headset off, unpaired, or on Bluetooth).
