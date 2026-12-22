@@ -303,13 +303,13 @@ fn log_dongle_probe(dev: &HidDevice, attempt: u32) {
             "dongle responds, headset does not (headset off, out of range, or not paired to this dongle)"
         ),
         Err(e) if is_link_down(&e) => {
-            if xbox_quirk_missing() {
+            if let Some(id) = dongle_missing_usb_quirk() {
                 warn!(
                     attempt,
-                    "dongle itself is not responding; this Xbox receiver (1532:0a55) needs the USB \
-                     config-descriptor quirk before it answers on interface 5: add \
-                     usbcore.quirks=1532:0a55:r to the kernel command line (or write it to \
-                     /sys/module/usbcore/parameters/quirks) and replug the dongle so it re-enumerates"
+                    "dongle itself is not responding; {id} was enumerated without the USB \
+                     config-descriptor quirk it needs: update your kernel, or add \
+                     usbcore.quirks={id}:r to the kernel command line and replug the dongle \
+                     (see Troubleshooting in the README)"
                 )
             } else {
                 warn!(
@@ -329,36 +329,35 @@ fn is_link_down(e: &anyhow::Error) -> bool {
     e.downcast_ref::<device::NoResponse>().is_some()
 }
 
-/// True when the re-enumeration probe failed without the link being down, but the
-/// dongle is plugged in without the quirk that its type needs.
+/// `USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE` (quirk letter `r`) in the kernel's
+/// `include/linux/usb/quirks.h`.
+const USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE: u32 = 1 << 19;
+
+/// The USB ID of a plugged-in V3 Pro dongle that was enumerated without the
+/// 255-byte config-descriptor read, if there is one.
 ///
-/// The Xbox edition (`1532:0a55`) answers nothing on interface 5 — not even the
-/// dongle's own edition query — until the dongle has been enumerated with the
-/// 255-byte config-descriptor workaround that `usbcore.quirks=…:r` selects. A
-/// replug alone does not help, so point the user at the real fix instead of
-/// repeating advice that cannot work.
-fn xbox_quirk_missing() -> bool {
-    let xbox_present = std::fs::read_dir("/sys/bus/usb/devices")
-        .map(|entries| {
-            entries.flatten().any(|entry| {
-                let dir = entry.path();
-                let read = |name: &str| {
-                    std::fs::read_to_string(dir.join(name))
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase()
-                };
-                read("idVendor") == "1532" && read("idProduct") == "0a55"
-            })
-        })
-        .unwrap_or(false);
-    if !xbox_present {
-        return false;
-    }
-    let applied = std::fs::read_to_string("/sys/module/usbcore/parameters/quirks")
-        .map(|list| list.split(',').any(|entry| entry.trim() == "1532:0a55:r"))
-        .unwrap_or(true);
-    !applied
+/// Without it these dongles can ignore every command on interface 5, even their own
+/// edition query, while audio keeps working. A replug alone does not help, so the
+/// log should point at the quirk. The device's own `quirks` attribute covers both
+/// ways of getting it: the kernel's built-in table and `usbcore.quirks`.
+fn dongle_missing_usb_quirk() -> Option<&'static str> {
+    let entries = std::fs::read_dir("/sys/bus/usb/devices").ok()?;
+    entries.flatten().find_map(|entry| {
+        let read = |name: &str| std::fs::read_to_string(entry.path().join(name)).ok();
+        let id = match (read("idVendor")?.trim(), read("idProduct")?.trim()) {
+            ("1532", "0577") => "1532:0577",
+            ("1532", "0a55") => "1532:0a55",
+            _ => return None,
+        };
+        lacks_config_req_quirk(&read("quirks")?).then_some(id)
+    })
+}
+
+/// Whether a sysfs `quirks` value (e.g. `0x80000`) lacks the quirk. Unparsable
+/// values count as "not lacking" so we never give advice we can't back up.
+fn lacks_config_req_quirk(attr: &str) -> bool {
+    u32::from_str_radix(attr.trim().trim_start_matches("0x"), 16)
+        .is_ok_and(|bits| bits & USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE == 0)
 }
 
 /// True when the hidraw handle itself failed (dongle unplugged) and must be reopened.
@@ -696,4 +695,18 @@ fn query_sidetone(dev: &HidDevice) -> Result<u8> {
         args[0]
     );
     Ok(args[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lacks_config_req_quirk;
+
+    #[test]
+    fn detects_missing_config_req_quirk() {
+        assert!(lacks_config_req_quirk("0x0\n"));
+        assert!(lacks_config_req_quirk("0x400\n"));
+        assert!(!lacks_config_req_quirk("0x80000\n"));
+        assert!(!lacks_config_req_quirk("0x80400\n"));
+        assert!(!lacks_config_req_quirk(""));
+    }
 }
