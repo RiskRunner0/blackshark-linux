@@ -45,15 +45,6 @@ if [[ "$PREBUILT" == false ]]; then
 fi
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found — this installer requires systemd"
 
-# Warn if the user is not in the 'users' group (needed for the udev rule).
-if ! id -nG "$USER" | grep -qw users; then
-    echo -e "${RED}warning: you are not in the 'users' group.${NC}"
-    echo "         The udev rule grants GROUP=users access to the HID device."
-    echo "         Run: sudo usermod -aG users \$USER"
-    echo "         Then log out and back in, and re-run this script."
-    echo ""
-fi
-
 ok
 
 # ---------------------------------------------------------------------------
