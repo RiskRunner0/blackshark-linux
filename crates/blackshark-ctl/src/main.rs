@@ -18,7 +18,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Set EQ preset (0=flat, 1-4 confirmed presets, 5-8 flat with index)
+    /// Set EQ preset (0=flat, 1-4 confirmed presets, 5-8 untested slots)
     Eq {
         #[arg(value_name = "PRESET", value_parser = clap::value_parser!(u8).range(0..=8))]
         preset: u8,

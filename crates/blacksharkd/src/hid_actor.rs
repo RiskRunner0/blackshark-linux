@@ -532,104 +532,46 @@ fn set_power_savings(dev: &HidDevice, minutes: u8) -> Result<()> {
     Ok(())
 }
 
-/// Band data per preset (confirmed from Synapse pcap captures).
-/// Format: [preset_idx, b0..b8, extra, padding] — 12 bytes total.
-/// Band values use sign-magnitude encoding: 0x00=0dB, 0x01=+1dB, 0x81=−1dB.
-/// Bands: 60Hz, 170Hz, 310Hz, 600Hz, 1kHz, 3kHz, 6kHz, 12kHz, 16kHz.
-const EQ_BANDS: [[u8; 12]; 5] = [
-    [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ], // 0: Flat
-    [
-        0x01, 0x02, 0x02, 0x05, 0x05, 0x01, 0x81, 0x02, 0x03, 0x03, 0x03, 0x00,
-    ], // 1
-    [
-        0x02, 0x03, 0x03, 0x03, 0x81, 0x84, 0x84, 0x02, 0x03, 0x03, 0x03, 0x00,
-    ], // 2
-    [
-        0x03, 0x02, 0x02, 0x00, 0x00, 0x01, 0x81, 0x81, 0x03, 0x03, 0x03, 0x00,
-    ], // 3
-    [
-        0x04, 0x01, 0x01, 0x81, 0x00, 0x02, 0x00, 0x04, 0x04, 0x04, 0x83, 0x00,
-    ], // 4
-];
-
-/// Meta args per preset (7 bytes, from captures).
+/// Meta args per preset (7 bytes): index, voice prompt, in button cycle, active, library id.
+/// The headset acknowledges a preset sent with active=0, but stays on the current one.
 const EQ_META: [[u8; 7]; 5] = [
-    [0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
-    [0x01, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00],
-    [0x02, 0x03, 0x01, 0x00, 0x03, 0x00, 0x00],
-    [0x03, 0x02, 0x01, 0x00, 0x02, 0x00, 0x00],
-    [0x04, 0x04, 0x01, 0x00, 0x0b, 0x00, 0x00],
+    [0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00],
+    [0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00],
+    [0x02, 0x03, 0x01, 0x01, 0x03, 0x00, 0x00],
+    [0x03, 0x02, 0x01, 0x01, 0x02, 0x00, 0x00],
+    [0x04, 0x04, 0x01, 0x01, 0x0b, 0x00, 0x00],
 ];
 
-/// Commit args per preset (12 bytes, from captures).
-const EQ_COMMIT: [[u8; 12]; 5] = [
-    [
-        0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x02, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x03, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x04, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-];
+/// Only presets 0–4 have captured data; 5–8 use that of preset 0 with their index.
+fn eq_meta(preset: u8) -> [u8; 7] {
+    let mut meta = *EQ_META.get(preset as usize).unwrap_or(&EQ_META[0]);
+    meta[0] = preset;
+    meta
+}
 
+/// Select a preset stored on the headset. Its curve is left as it is there.
 fn set_eq_preset(dev: &HidDevice, preset: u8) -> Result<()> {
     anyhow::ensure!(
         preset < cmd::EQ_PRESET_COUNT,
         "preset index out of range (0–8)"
     );
 
-    // Only presets 0–4 have captured data; 5–8 use flat band data with their index.
-    let idx = preset as usize;
-    let (bands, meta, commit) = if idx < EQ_BANDS.len() {
-        (EQ_BANDS[idx], EQ_META[idx], EQ_COMMIT[idx])
-    } else {
-        let mut b = EQ_BANDS[0];
-        b[0] = preset;
-        let mut m = EQ_META[0];
-        m[0] = preset;
-        let mut c = EQ_COMMIT[0];
-        c[0] = preset;
-        (b, m, c)
-    };
-
-    // 1. GET current state
+    // 1. BEGIN
     device::send(
         dev,
         &Report::new(0x60, cmd::EQ_STATE_CLASS, cmd::EQ_STATE_ID, &[0x01, 0x00]),
     )?;
 
-    // 2. SET bands
+    // 2. SET meta
     device::send(
         dev,
-        &Report::new(0x60, cmd::EQ_BANDS_CLASS, cmd::EQ_BANDS_ID, &bands),
+        &Report::new(0x60, cmd::EQ_META_CLASS, cmd::EQ_META_ID, &eq_meta(preset)),
     )?;
 
-    // 3. SET meta
-    device::send(
-        dev,
-        &Report::new(0x60, cmd::EQ_META_CLASS, cmd::EQ_META_ID, &meta),
-    )?;
-
-    // 4. APPLY
+    // 3. APPLY
     device::send(
         dev,
         &Report::new(0x60, cmd::EQ_STATE_CLASS, cmd::EQ_STATE_ID, &[0x02, 0x00]),
-    )?;
-
-    // 5. COMMIT
-    device::send(
-        dev,
-        &Report::new(0x60, cmd::EQ_COMMIT_CLASS, cmd::EQ_COMMIT_ID, &commit),
     )?;
 
     Ok(())
@@ -699,7 +641,7 @@ fn query_sidetone(dev: &HidDevice) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::lacks_config_req_quirk;
+    use super::{cmd, eq_meta, lacks_config_req_quirk};
 
     #[test]
     fn detects_missing_config_req_quirk() {
@@ -708,5 +650,13 @@ mod tests {
         assert!(!lacks_config_req_quirk("0x80000\n"));
         assert!(!lacks_config_req_quirk("0x80400\n"));
         assert!(!lacks_config_req_quirk(""));
+    }
+
+    #[test]
+    fn every_eq_preset_is_sent_as_active() {
+        for preset in 0..cmd::EQ_PRESET_COUNT {
+            let meta = eq_meta(preset);
+            assert_eq!((meta[0], meta[3]), (preset, 1));
+        }
     }
 }
