@@ -1,8 +1,9 @@
 [package]
 name = "blackshark-client"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1", features = ["process", "time"] }

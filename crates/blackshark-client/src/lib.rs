@@ -1,3 +1,6 @@
+pub mod launch;
+pub mod service;
+
 /// Display names for EQ presets 0–8, matching the Synapse preset order.
 pub const EQ_PRESET_NAMES: [&str; 9] = [
     "Default",

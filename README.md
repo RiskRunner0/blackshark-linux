@@ -17,7 +17,7 @@ Controls sidetone, EQ presets, ANC and power savings without Razer Synapse or Wi
 
 ## Install
 
-Requires Linux with a systemd user session. Tested on Arch/CachyOS (KDE, Wayland).
+Requires Linux with a systemd user session. Tested on Arch/CachyOS and Bazzite (KDE, Wayland).
 
 1. Download the latest tarball from [Releases](https://github.com/RiskRunner0/blackshark-linux/releases).
 2. Run:
@@ -26,10 +26,15 @@ Requires Linux with a systemd user session. Tested on Arch/CachyOS (KDE, Wayland
    ./install.sh
    ```
 3. Unplug and re-plug the dongle.
+4. Open **BlackShark Control** from your app menu.
+
+To update, do steps 1 and 2 with the new version. Your settings are kept, and a running tray or settings
+window is replaced by the new one.
 
 To build from source instead, clone the repo and run `./install.sh` (needs [Rust](https://rustup.rs)).
-The script installs binaries to `~/.local/bin`, starts `blacksharkd` as a systemd user service, and
-installs the udev rule (needs `sudo`).
+The script installs binaries to `~/.local/bin`, starts `blacksharkd` as a systemd user service, adds the app
+menu entry, asks whether to show the tray icon at login (or pass `--autostart` / `--no-autostart`), and installs
+the udev rule (needs `sudo`).
 
 **Firmware 1.3.x or later is required** on both the headset and the dongle (update via Synapse on Windows).
 
@@ -47,9 +52,10 @@ blackshark-ctl power-savings <0|15|30|45|60>  # minutes
 blackshark-ctl monitor                        # stream live changes
 ```
 
-`blackshark-gui` opens the settings panel (its Advanced tab has daemon controls, a log viewer and the
-experimental PipeWire game/chat mix). `blackshark-tray` shows battery and quick toggles; to start it on
-login: `install -m644 pkg/blackshark-tray.desktop ~/.config/autostart/`.
+**BlackShark Control** (`blackshark-gui`) is the settings window. Its Advanced tab has daemon controls, a log
+viewer and the experimental PipeWire game/chat mix. Opening it also starts the tray icon (`blackshark-tray`), which
+shows battery and quick toggles and stays when you close the window. Click the icon to get the window back.
+Only one copy of each runs. On GNOME, the tray icon needs the AppIndicator extension.
 
 ## Troubleshooting
 
@@ -79,18 +85,34 @@ V3 Pro dongles can ignore every command when Linux reads their USB configuration
 the way Windows does. Audio still works, and replugging doesn't help. A kernel quirk switches to the Windows way.
 
 - **PC dongle (`1532:0577`):** built into kernels 7.3.10, 6.18.69 and 6.12.123, and later releases of those series.
-  On other kernels, set the quirk yourself.
-- **Xbox dongle (`1532:0a55`):** always set it yourself.
+  On those kernels, don't set it yourself (see the warning below). On older ones, use `1532:0577:r`.
+- **Xbox dongle (`1532:0a55`):** not built in. Use `1532:0a55:r`.
 
-The quirk exists in kernels 7.2+, 7.1.9+, 6.18.45+ and 6.12.118+. To try it until the next reboot, run this
-(it replaces any other `usbcore` quirks you set), then unplug and re-plug the dongle:
+Check your kernel with `uname -r`. The quirk can be set on kernels 7.2+, 7.1.9+, 6.18.45+ and 6.12.118+. To try it
+until the next reboot, run this with the value for your dongle (it replaces any other `usbcore` quirks you set), then
+unplug and re-plug the dongle:
 
 ```bash
-echo '1532:0577:r,1532:0a55:r' | sudo tee /sys/module/usbcore/parameters/quirks
+echo '1532:0577:r' | sudo tee /sys/module/usbcore/parameters/quirks
 ```
 
-To keep it, add `usbcore.quirks=1532:0577:r,1532:0a55:r` to your kernel command line. `pkg/diagnose.sh` shows
-whether it is active on your dongle.
+To keep it, add `usbcore.quirks=1532:0577:r` to your kernel command line and reboot. On Bazzite and other
+Fedora Atomic systems:
+
+```bash
+sudo rpm-ostree kargs --append-if-missing=usbcore.quirks=1532:0577:r
+```
+
+> [!WARNING]
+> **Remove the setting once your kernel has the quirk built in.** The kernel treats it as a toggle, so on those
+> kernels it turns the quirk *off* and the dongle stops responding again. Take it out of your kernel command line and
+> reboot. On Bazzite and other Fedora Atomic systems:
+>
+> ```bash
+> sudo rpm-ostree kargs --delete-if-present=usbcore.quirks=1532:0577:r
+> ```
+
+`pkg/diagnose.sh` shows whether the quirk is active on your dongle, and warns if the setting is cancelling it.
 
 When opening an issue, attach the output of:
 

@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use blackshark_client::{HeadsetProxy, EQ_PRESET_NAMES};
-use ksni::{self, menu::*, Icon, Tray, TrayMethods};
+use blackshark_client::{launch, service, HeadsetProxy, EQ_PRESET_NAMES};
+use ksni::{self, menu::*, Icon, OfflineReason, Tray, TrayMethods};
 use zbus::Connection;
 
 #[derive(Clone, Debug)]
@@ -57,6 +57,19 @@ impl Tray for BlacksharkTray {
         vec![]
     }
 
+    /// Left click.
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.open_settings();
+    }
+
+    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+        eprintln!(
+            "blackshark-tray: no system tray available yet ({reason:?}); the icon appears \
+             once there is one. GNOME needs the AppIndicator extension."
+        );
+        true
+    }
+
     fn title(&self) -> String {
         "BlackShark V3 Pro".into()
     }
@@ -91,6 +104,11 @@ impl Tray for BlacksharkTray {
             MenuItem::Standard(StandardItem {
                 label: battery_label,
                 enabled: false,
+                ..Default::default()
+            }),
+            MenuItem::Standard(StandardItem {
+                label: "Open settings".into(),
+                activate: Box::new(|tray: &mut Self| tray.open_settings()),
                 ..Default::default()
             }),
             MenuItem::Separator,
@@ -281,44 +299,17 @@ impl Tray for BlacksharkTray {
                 MenuItem::Separator,
                 MenuItem::Standard(StandardItem {
                     label: "Start".into(),
-                    activate: Box::new(|tray: &mut Self| {
-                        let state = tray.state.clone();
-                        tray.rt.spawn(async move {
-                            let _ = tokio::process::Command::new("systemctl")
-                                .args(["--user", "start", "blacksharkd"])
-                                .status()
-                                .await;
-                            state.lock().unwrap().daemon_status = fetch_daemon_status().await;
-                        });
-                    }),
+                    activate: Box::new(|tray: &mut Self| tray.control_daemon("start")),
                     ..Default::default()
                 }),
                 MenuItem::Standard(StandardItem {
                     label: "Stop".into(),
-                    activate: Box::new(|tray: &mut Self| {
-                        let state = tray.state.clone();
-                        tray.rt.spawn(async move {
-                            let _ = tokio::process::Command::new("systemctl")
-                                .args(["--user", "stop", "blacksharkd"])
-                                .status()
-                                .await;
-                            state.lock().unwrap().daemon_status = fetch_daemon_status().await;
-                        });
-                    }),
+                    activate: Box::new(|tray: &mut Self| tray.control_daemon("stop")),
                     ..Default::default()
                 }),
                 MenuItem::Standard(StandardItem {
                     label: "Restart".into(),
-                    activate: Box::new(|tray: &mut Self| {
-                        let state = tray.state.clone();
-                        tray.rt.spawn(async move {
-                            let _ = tokio::process::Command::new("systemctl")
-                                .args(["--user", "restart", "blacksharkd"])
-                                .status()
-                                .await;
-                            state.lock().unwrap().daemon_status = fetch_daemon_status().await;
-                        });
-                    }),
+                    activate: Box::new(|tray: &mut Self| tray.control_daemon("restart")),
                     ..Default::default()
                 }),
             ],
@@ -341,17 +332,70 @@ impl Tray for BlacksharkTray {
     }
 }
 
-async fn fetch_daemon_status() -> String {
-    let out = tokio::process::Command::new("systemctl")
-        .args(["--user", "is-active", "blacksharkd"])
-        .output()
+impl BlacksharkTray {
+    /// Open the settings app, or bring its window up if it is already open.
+    fn open_settings(&self) {
+        let token = activation_token();
+        let conn = self.conn.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = launch::start(launch::GUI_BIN, token.as_deref()).await {
+                notify_error(&conn, &e).await;
+            }
+        });
+    }
+
+    /// Run a daemon action, refresh the status, and notify the user if it failed.
+    fn control_daemon(&self, action: &'static str) {
+        let state = self.state.clone();
+        let conn = self.conn.clone();
+        self.rt.spawn(async move {
+            let result = service::control(action).await;
+            let status = service::status().await;
+            state.lock().unwrap().daemon_status = status;
+            if let Err(e) = result {
+                notify_error(&conn, &e).await;
+            }
+        });
+    }
+}
+
+/// The token for the click being handled. It can arrive just after the click itself, so
+/// wait for it briefly; not every desktop sends one.
+fn activation_token() -> Option<String> {
+    for _ in 0..20 {
+        if let Some(token) = ksni::current_xdg_activation_token() {
+            return Some(token);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
+}
+
+/// Show an error as a desktop notification: the tray has no window of its own.
+async fn notify_error(conn: &Connection, message: &str) {
+    eprintln!("blackshark-tray: {message}");
+    let hints: std::collections::HashMap<&str, zbus::Variant> = Default::default();
+    let actions: [&str; 0] = [];
+    let result = conn
+        .call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &(
+                "BlackShark",
+                0u32,
+                "audio-headset",
+                "BlackShark",
+                message,
+                actions.as_slice(),
+                hints,
+                -1i32,
+            ),
+        )
         .await;
-    match out {
-        Ok(o) => String::from_utf8(o.stdout)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
-        Err(_) => "unknown".to_owned(),
+    if let Err(e) = result {
+        eprintln!("blackshark-tray: could not show a notification: {e}");
     }
 }
 
@@ -362,10 +406,14 @@ async fn fetch_daemon_status() -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let conn = Connection::session().await?;
+    if !launch::claim_name(&conn, launch::TRAY_NAME).await? {
+        println!("blackshark-tray is already running");
+        return Ok(());
+    }
     let state = Arc::new(Mutex::new(HeadsetState::default()));
 
     // Load initial daemon status.
-    state.lock().unwrap().daemon_status = fetch_daemon_status().await;
+    state.lock().unwrap().daemon_status = service::status().await;
 
     // Load initial state from daemon — fetch all values before locking.
     if let Ok(proxy) = HeadsetProxy::new(&conn).await {
@@ -402,6 +450,8 @@ async fn main() -> Result<()> {
         conn: conn.clone(),
         rt: tokio::runtime::Handle::current(),
     }
+    // At login the tray can start before the panel does; wait for it instead of exiting.
+    .assume_sni_available(true)
     .spawn()
     .await?;
 
@@ -413,7 +463,7 @@ async fn main() -> Result<()> {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 interval.tick().await;
-                let status = fetch_daemon_status().await;
+                let status = service::status().await;
                 state3.lock().unwrap().daemon_status = status;
                 handle3.update(|_| {}).await;
             }
