@@ -1,11 +1,12 @@
+mod activate;
 mod pipewire;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
-use blackshark_client::{service, HeadsetProxy};
+use blackshark_client::{launch, service, HeadsetProxy};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use zbus::Connection;
 
@@ -62,6 +63,23 @@ async fn control_daemon(action: &str, window_weak: slint::Weak<MainWindow>) {
         .ok();
 }
 
+/// D-Bus object that lets a second launch bring this window up instead.
+struct GuiService {
+    /// Empty until the window is created; it then opens in front anyway.
+    window: Arc<OnceLock<slint::Weak<MainWindow>>>,
+}
+
+#[zbus::interface(name = "net.blackshark1.Gui")]
+impl GuiService {
+    fn show(&self, activation_token: String) {
+        if let Some(window) = self.window.get() {
+            window
+                .upgrade_in_event_loop(move |win| activate::bring_to_front(&win, &activation_token))
+                .ok();
+        }
+    }
+}
+
 /// Create null sinks and loopbacks; returns the list of module IDs created.
 async fn setup_sinks(mix: u8) -> Vec<u32> {
     let mut modules = Vec::new();
@@ -94,7 +112,39 @@ async fn setup_sinks(mix: u8) -> Vec<u32> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let conn = Connection::session().await?;
+    let activation_token = std::env::var(launch::ACTIVATION_TOKEN_VAR).unwrap_or_default();
+    // Don't pass the used token on to the programs we start.
+    std::env::remove_var(launch::ACTIVATION_TOKEN_VAR);
+
+    // The object must be there before the name is, or a second launch could miss it.
+    let shown_window = Arc::new(OnceLock::new());
+    let gui_service = GuiService {
+        window: shown_window.clone(),
+    };
+    conn.object_server()
+        .at("/net/blackshark1/Gui", gui_service)
+        .await?;
+    if !launch::claim_name(&conn, launch::GUI_NAME).await? {
+        println!("blackshark-gui is already running; showing its window");
+        launch::GuiProxy::new(&conn)
+            .await?
+            .show(&activation_token)
+            .await?;
+        return Ok(());
+    }
+
     let window = MainWindow::new()?;
+    // Matches blackshark-gui.desktop, so the desktop shows the right name and icon.
+    slint::set_xdg_app_id(launch::GUI_BIN)?;
+    let _ = shown_window.set(window.as_weak());
+
+    // The tray exits by itself if one is already running.
+    tokio::spawn(async {
+        if let Err(e) = launch::start(launch::TRAY_BIN, None).await {
+            eprintln!("blackshark-gui: {e}");
+        }
+    });
+
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
 
     // PipeWire state owned by the GUI process.
@@ -588,7 +638,14 @@ async fn main() -> Result<()> {
         });
     }
 
-    window.run()?;
+    // `bring_to_front` may briefly hide the window, which must not end the app, so quit
+    // only when the user closes it.
+    window.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+    window.show()?;
+    slint::run_event_loop_until_quit()?;
 
     // Tear down PipeWire sinks when the window closes.
     let mods: Vec<u32> = modules.lock().unwrap().drain(..).collect();

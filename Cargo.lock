@@ -600,10 +600,14 @@ dependencies = [
  "anyhow",
  "blackshark-client",
  "futures-util",
+ "raw-window-handle",
  "serde_json",
  "slint",
  "slint-build",
  "tokio",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 6.2.1",
 ]
 
@@ -4296,6 +4300,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "unicode-segmentation",
  "vtable",

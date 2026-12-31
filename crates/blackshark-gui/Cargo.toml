@@ -11,9 +11,13 @@ path = "src/main.rs"
 [dependencies]
 blackshark-client = { path = "../blackshark-client" }
 anyhow = "1"
-slint = "1"
-zbus = { version = "6", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread", "sync", "process"] }
+slint = { version = "1.18", features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread", "sync", "process", "io-util"] }
 serde_json = "1"
 futures-util = "0.3"
 
