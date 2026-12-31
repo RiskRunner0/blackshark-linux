@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use blackshark_client::{service, HeadsetProxy, EQ_PRESET_NAMES};
-use ksni::{self, menu::*, Icon, Tray, TrayMethods};
+use blackshark_client::{launch, service, HeadsetProxy, EQ_PRESET_NAMES};
+use ksni::{self, menu::*, Icon, OfflineReason, Tray, TrayMethods};
 use zbus::Connection;
 
 #[derive(Clone, Debug)]
@@ -57,6 +57,19 @@ impl Tray for BlacksharkTray {
         vec![]
     }
 
+    /// Left click.
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.open_settings();
+    }
+
+    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+        eprintln!(
+            "blackshark-tray: no system tray available yet ({reason:?}); the icon appears \
+             once there is one. GNOME needs the AppIndicator extension."
+        );
+        true
+    }
+
     fn title(&self) -> String {
         "BlackShark V3 Pro".into()
     }
@@ -91,6 +104,11 @@ impl Tray for BlacksharkTray {
             MenuItem::Standard(StandardItem {
                 label: battery_label,
                 enabled: false,
+                ..Default::default()
+            }),
+            MenuItem::Standard(StandardItem {
+                label: "Open settings".into(),
+                activate: Box::new(|tray: &mut Self| tray.open_settings()),
                 ..Default::default()
             }),
             MenuItem::Separator,
@@ -315,6 +333,17 @@ impl Tray for BlacksharkTray {
 }
 
 impl BlacksharkTray {
+    /// Open the settings app, or bring its window up if it is already open.
+    fn open_settings(&self) {
+        let token = activation_token();
+        let conn = self.conn.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = launch::start(launch::GUI_BIN, token.as_deref()).await {
+                notify_error(&conn, &e).await;
+            }
+        });
+    }
+
     /// Run a daemon action, refresh the status, and notify the user if it failed.
     fn control_daemon(&self, action: &'static str) {
         let state = self.state.clone();
@@ -328,6 +357,18 @@ impl BlacksharkTray {
             }
         });
     }
+}
+
+/// The token for the click being handled. It can arrive just after the click itself, so
+/// wait for it briefly; not every desktop sends one.
+fn activation_token() -> Option<String> {
+    for _ in 0..20 {
+        if let Some(token) = ksni::current_xdg_activation_token() {
+            return Some(token);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
 }
 
 /// Show an error as a desktop notification: the tray has no window of its own.
@@ -365,6 +406,10 @@ async fn notify_error(conn: &Connection, message: &str) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let conn = Connection::session().await?;
+    if !launch::claim_name(&conn, launch::TRAY_NAME).await? {
+        println!("blackshark-tray is already running");
+        return Ok(());
+    }
     let state = Arc::new(Mutex::new(HeadsetState::default()));
 
     // Load initial daemon status.
@@ -405,6 +450,8 @@ async fn main() -> Result<()> {
         conn: conn.clone(),
         rt: tokio::runtime::Handle::current(),
     }
+    // At login the tray can start before the panel does; wait for it instead of exiting.
+    .assume_sni_available(true)
     .spawn()
     .await?;
 

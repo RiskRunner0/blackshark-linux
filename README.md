@@ -47,9 +47,10 @@ blackshark-ctl power-savings <0|15|30|45|60>  # minutes
 blackshark-ctl monitor                        # stream live changes
 ```
 
-`blackshark-gui` opens the settings panel (its Advanced tab has daemon controls, a log viewer and the
-experimental PipeWire game/chat mix). `blackshark-tray` shows battery and quick toggles; to start it on
-login: `install -m644 pkg/blackshark-tray.desktop ~/.config/autostart/`.
+**BlackShark Control** (`blackshark-gui`) is the settings window. Its Advanced tab has daemon controls, a log
+viewer and the experimental PipeWire game/chat mix. Opening it also starts the tray icon (`blackshark-tray`), which
+shows battery and quick toggles and stays when you close the window. Click the icon to get the window back.
+Only one copy of each runs. On GNOME, the tray icon needs the AppIndicator extension.
 
 ## Troubleshooting
 
