@@ -17,7 +17,7 @@ Controls sidetone, EQ presets, ANC and power savings without Razer Synapse or Wi
 
 ## Install
 
-Requires Linux with a systemd user session. Tested on Arch/CachyOS (KDE, Wayland).
+Requires Linux with a systemd user session. Tested on Arch/CachyOS and Bazzite (KDE, Wayland).
 
 1. Download the latest tarball from [Releases](https://github.com/RiskRunner0/blackshark-linux/releases).
 2. Run:
@@ -26,10 +26,15 @@ Requires Linux with a systemd user session. Tested on Arch/CachyOS (KDE, Wayland
    ./install.sh
    ```
 3. Unplug and re-plug the dongle.
+4. Open **BlackShark Control** from your app menu.
+
+To update, do steps 1 and 2 with the new version. Your settings are kept, and a running tray or settings
+window is replaced by the new one.
 
 To build from source instead, clone the repo and run `./install.sh` (needs [Rust](https://rustup.rs)).
-The script installs binaries to `~/.local/bin`, starts `blacksharkd` as a systemd user service, and
-installs the udev rule (needs `sudo`).
+The script installs binaries to `~/.local/bin`, starts `blacksharkd` as a systemd user service, adds the app
+menu entry, asks whether to show the tray icon at login (or pass `--autostart` / `--no-autostart`), and installs
+the udev rule (needs `sudo`).
 
 **Firmware 1.3.x or later is required** on both the headset and the dongle (update via Synapse on Windows).
 
