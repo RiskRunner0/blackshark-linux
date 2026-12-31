@@ -79,18 +79,34 @@ V3 Pro dongles can ignore every command when Linux reads their USB configuration
 the way Windows does. Audio still works, and replugging doesn't help. A kernel quirk switches to the Windows way.
 
 - **PC dongle (`1532:0577`):** built into kernels 7.3.10, 6.18.69 and 6.12.123, and later releases of those series.
-  On other kernels, set the quirk yourself.
-- **Xbox dongle (`1532:0a55`):** always set it yourself.
+  On those kernels, don't set it yourself (see the warning below). On older ones, use `1532:0577:r`.
+- **Xbox dongle (`1532:0a55`):** not built in. Use `1532:0a55:r`.
 
-The quirk exists in kernels 7.2+, 7.1.9+, 6.18.45+ and 6.12.118+. To try it until the next reboot, run this
-(it replaces any other `usbcore` quirks you set), then unplug and re-plug the dongle:
+Check your kernel with `uname -r`. The quirk can be set on kernels 7.2+, 7.1.9+, 6.18.45+ and 6.12.118+. To try it
+until the next reboot, run this with the value for your dongle (it replaces any other `usbcore` quirks you set), then
+unplug and re-plug the dongle:
 
 ```bash
-echo '1532:0577:r,1532:0a55:r' | sudo tee /sys/module/usbcore/parameters/quirks
+echo '1532:0577:r' | sudo tee /sys/module/usbcore/parameters/quirks
 ```
 
-To keep it, add `usbcore.quirks=1532:0577:r,1532:0a55:r` to your kernel command line. `pkg/diagnose.sh` shows
-whether it is active on your dongle.
+To keep it, add `usbcore.quirks=1532:0577:r` to your kernel command line and reboot. On Bazzite and other
+Fedora Atomic systems:
+
+```bash
+sudo rpm-ostree kargs --append-if-missing=usbcore.quirks=1532:0577:r
+```
+
+> [!WARNING]
+> **Remove the setting once your kernel has the quirk built in.** The kernel treats it as a toggle, so on those
+> kernels it turns the quirk *off* and the dongle stops responding again. Take it out of your kernel command line and
+> reboot. On Bazzite and other Fedora Atomic systems:
+>
+> ```bash
+> sudo rpm-ostree kargs --delete-if-present=usbcore.quirks=1532:0577:r
+> ```
+
+`pkg/diagnose.sh` shows whether the quirk is active on your dongle, and warns if the setting is cancelling it.
 
 When opening an issue, attach the output of:
 
