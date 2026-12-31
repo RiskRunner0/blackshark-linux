@@ -5,12 +5,18 @@ set -euo pipefail
 # blackshark-ctl installer
 # If pre-built binaries are present alongside this script, installs them
 # directly. Otherwise builds from source (requires Rust/cargo).
+# To update, run the new version's install.sh over the old one.
+# Usage: ./install.sh [--autostart | --no-autostart]
+#   Whether the tray icon starts when you log in. Asks if neither is given.
 # ---------------------------------------------------------------------------
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 SYSTEMD_DIR="${HOME}/.config/systemd/user"
 UDEV_DIR="/etc/udev/rules.d"
+APPS_DIR="${HOME}/.local/share/applications"
+AUTOSTART_DIR="${HOME}/.config/autostart"
+AUTOSTART_FILE="${AUTOSTART_DIR}/blackshark-tray.desktop"
 
 # Colours
 RED='\033[0;31m'
@@ -21,6 +27,38 @@ NC='\033[0m'
 info()  { echo -e "${BOLD}==> $*${NC}"; }
 ok()    { echo -e "${GREEN}    ok${NC}"; }
 die()   { echo -e "${RED}error: $*${NC}" >&2; exit 1; }
+
+# Installs a .desktop file with the full path to its program, because desktop
+# sessions often don't have ~/.local/bin on their PATH.
+install_desktop_file() {  # <source> <destination> <program>
+    local line
+    mkdir -p "$(dirname "$2")"
+    while IFS= read -r line; do
+        [[ "$line" == Exec=* ]] && line="Exec=\"${BIN_DIR}/$3\""
+        printf '%s\n' "$line"
+    done < "$1" > "$2"
+    echo "    $2"
+}
+
+is_running() { pgrep -u "$(id -u)" -x "$1" >/dev/null; }
+
+# Starts a program in its own unit, so it keeps running after this terminal closes.
+launch() {
+    local var env=()
+    for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; do
+        [[ -n "${!var:-}" ]] && env+=("--setenv=$var")
+    done
+    systemd-run --user --quiet --collect "${env[@]}" "${BIN_DIR}/$1" \
+        || echo "    could not start $1; start it from your app menu or a terminal"
+}
+
+AUTOSTART=ask
+case "${1:-}" in
+    "") ;;
+    --autostart) AUTOSTART=yes ;;
+    --no-autostart) AUTOSTART=no ;;
+    *) die "unknown option: $1 (use --autostart or --no-autostart)" ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Detect whether pre-built binaries are present
@@ -68,6 +106,21 @@ fi
 # Install binaries
 # ---------------------------------------------------------------------------
 
+# Windows and tray icons left over from the old version would keep running next to
+# the new ones, so close them now and open them again at the end.
+tray_was_running=false
+gui_was_running=false
+if is_running blackshark-tray; then tray_was_running=true; fi
+if is_running blackshark-gui; then gui_was_running=true; fi
+if $tray_was_running || $gui_was_running; then
+    info "Closing the running BlackShark apps (they reopen at the end)"
+    for bin in blackshark-gui blackshark-tray; do
+        pkill -u "$(id -u)" -x "$bin" || true
+        for _ in {1..20}; do is_running "$bin" || break; sleep 0.1; done
+    done
+    ok
+fi
+
 info "Installing binaries to ${BIN_DIR}"
 mkdir -p "$BIN_DIR"
 
@@ -102,20 +155,66 @@ echo "    enabled and started blacksharkd"
 ok
 
 # ---------------------------------------------------------------------------
+# App menu entry and tray at login
+# ---------------------------------------------------------------------------
+
+info "Adding BlackShark Control to the app menu"
+install_desktop_file "${REPO_DIR}/pkg/blackshark-gui.desktop" "${APPS_DIR}/blackshark-gui.desktop" blackshark-gui
+ok
+
+if [[ "$AUTOSTART" == ask ]]; then
+    if [[ -e "$AUTOSTART_FILE" ]]; then
+        AUTOSTART=yes  # already set up: keep it, with the current path
+    elif [[ -t 0 ]]; then
+        read -rp "Show the battery tray icon when you log in? [Y/n] " answer || answer=n
+        [[ "$answer" =~ ^[Nn] ]] && AUTOSTART=no || AUTOSTART=yes
+    else
+        AUTOSTART=no
+    fi
+fi
+if [[ "$AUTOSTART" == yes ]]; then
+    info "Starting the tray icon at login"
+    install_desktop_file "${REPO_DIR}/pkg/blackshark-tray.desktop" "$AUTOSTART_FILE" blackshark-tray
+    ok
+elif [[ -e "$AUTOSTART_FILE" ]]; then
+    info "Not starting the tray icon at login"
+    rm -f "$AUTOSTART_FILE"
+    ok
+fi
+
+# ---------------------------------------------------------------------------
+# Start the apps
+# ---------------------------------------------------------------------------
+
+# Before the udev step, so that cancelling its password prompt doesn't leave them closed.
+# The settings app starts the tray itself.
+if $gui_was_running; then
+    launch blackshark-gui
+elif $tray_was_running || [[ "$AUTOSTART" == yes ]]; then
+    launch blackshark-tray
+fi
+
+# ---------------------------------------------------------------------------
 # udev rule (requires sudo)
 # ---------------------------------------------------------------------------
 
-info "Installing udev rule (requires sudo)"
-sudo install -m644 "${REPO_DIR}/pkg/70-blackshark.rules" "${UDEV_DIR}/70-blackshark.rules"
-echo "    ${UDEV_DIR}/70-blackshark.rules"
-# Releases before 0.1.8 installed it as 99-, where the uaccess tag came too late to apply.
-if [[ -e "${UDEV_DIR}/99-blackshark.rules" ]]; then
-    sudo rm -f "${UDEV_DIR}/99-blackshark.rules"
-    echo "    removed old ${UDEV_DIR}/99-blackshark.rules"
+# Most updates don't change the rule, and then no password is needed.
+if cmp -s "${REPO_DIR}/pkg/70-blackshark.rules" "${UDEV_DIR}/70-blackshark.rules" \
+    && [[ ! -e "${UDEV_DIR}/99-blackshark.rules" ]]; then
+    info "udev rule is already up to date"
+else
+    info "Installing udev rule (requires sudo)"
+    sudo install -m644 "${REPO_DIR}/pkg/70-blackshark.rules" "${UDEV_DIR}/70-blackshark.rules"
+    echo "    ${UDEV_DIR}/70-blackshark.rules"
+    # Releases before 0.1.8 installed it as 99-, where the uaccess tag came too late to apply.
+    if [[ -e "${UDEV_DIR}/99-blackshark.rules" ]]; then
+        sudo rm -f "${UDEV_DIR}/99-blackshark.rules"
+        echo "    removed old ${UDEV_DIR}/99-blackshark.rules"
+    fi
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger
+    echo "    udev rules reloaded"
 fi
-sudo udevadm control --reload-rules
-sudo udevadm trigger
-echo "    udev rules reloaded"
 ok
 
 # ---------------------------------------------------------------------------
@@ -127,25 +226,10 @@ echo -e "${GREEN}${BOLD}Installation complete.${NC}"
 echo ""
 echo "  Next steps:"
 echo ""
-echo "  1. Plug in the USB dongle if it isn't already."
+echo "  1. If this is your first install, unplug the USB dongle and plug it back in."
 echo ""
-echo "  2. Check the daemon is running:"
-echo "       systemctl --user status blacksharkd"
+echo "  2. Open BlackShark Control from your app menu (or run blackshark-gui)."
+echo "     It also starts the tray icon, which shows the battery level."
 echo ""
-echo "  3. Verify the headset is detected:"
-echo "       blackshark-ctl status"
-echo ""
-echo "  4. Start the system tray:"
-echo "       blackshark-tray &"
-echo ""
-echo "  5. Open the settings GUI:"
-echo "       blackshark-gui"
-echo ""
-echo "  To start the tray automatically on login, add it to your desktop"
-echo "  autostart. On KDE: Settings -> Autostart -> Add Application."
-echo ""
-echo "  If the headset is not detected, replug the USB dongle after the"
-echo "  udev rules have been applied."
-echo ""
-echo "  Still not working? Run pkg/diagnose.sh and attach the output to an issue."
-echo "  To remove everything and retry: ./uninstall.sh"
+echo "  Headset not detected? Run pkg/diagnose.sh and attach the output to an issue."
+echo "  To update later, run ./install.sh from the new version. To remove everything: ./uninstall.sh"
