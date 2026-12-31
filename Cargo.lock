@@ -565,6 +565,7 @@ dependencies = [
 name = "blackshark-client"
 version = "0.1.8"
 dependencies = [
+ "tokio",
  "zbus 6.2.1",
 ]
 
