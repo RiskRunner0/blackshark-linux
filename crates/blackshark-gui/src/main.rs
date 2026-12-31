@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use blackshark_client::HeadsetProxy;
+use blackshark_client::{service, HeadsetProxy};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use zbus::Connection;
 
@@ -50,26 +50,16 @@ async fn refresh_routing(
     .ok();
 }
 
-async fn systemctl(args: &[&str]) {
-    let _ = tokio::process::Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .status()
-        .await;
-}
-
-async fn daemon_status() -> String {
-    let out = tokio::process::Command::new("systemctl")
-        .args(["--user", "is-active", "blacksharkd"])
-        .output()
-        .await;
-    match out {
-        Ok(o) => String::from_utf8(o.stdout)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
-        Err(_) => "unknown".to_owned(),
-    }
+/// Run a daemon action from the Advanced tab, then show the new status and any error.
+async fn control_daemon(action: &str, window_weak: slint::Weak<MainWindow>) {
+    let error = service::control(action).await.err().unwrap_or_default();
+    let status = service::status().await;
+    window_weak
+        .upgrade_in_event_loop(move |win| {
+            win.set_daemon_status(status.into());
+            win.set_daemon_error(error.into());
+        })
+        .ok();
 }
 
 /// Create null sinks and loopbacks; returns the list of module IDs created.
@@ -134,7 +124,7 @@ async fn main() -> Result<()> {
     window.set_rules(ModelRc::new(VecModel::from(Vec::<RouteRule>::new())));
 
     // Initial daemon status.
-    window.set_daemon_status(daemon_status().await.into());
+    window.set_daemon_status(service::status().await.into());
 
     // Poll daemon status every 5s so the Advanced tab stays current.
     {
@@ -143,10 +133,13 @@ async fn main() -> Result<()> {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 interval.tick().await;
-                let status = daemon_status().await;
+                let status = service::status().await;
                 let w = window_weak.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(win) = w.upgrade() {
+                        if status == "active" {
+                            win.set_daemon_error("".into());
+                        }
                         win.set_daemon_status(status.into());
                     }
                 })
@@ -472,54 +465,21 @@ async fn main() -> Result<()> {
     {
         let window_weak = window.as_weak();
         window.on_start_daemon(move || {
-            let window_weak = window_weak.clone();
-            tokio::spawn(async move {
-                systemctl(&["start", "blacksharkd"]).await;
-                let status = daemon_status().await;
-                let w = window_weak.clone();
-                slint::invoke_from_event_loop(move || {
-                    if let Some(win) = w.upgrade() {
-                        win.set_daemon_status(status.into());
-                    }
-                })
-                .ok();
-            });
+            tokio::spawn(control_daemon("start", window_weak.clone()));
         });
     }
 
     {
         let window_weak = window.as_weak();
         window.on_stop_daemon(move || {
-            let window_weak = window_weak.clone();
-            tokio::spawn(async move {
-                systemctl(&["stop", "blacksharkd"]).await;
-                let status = daemon_status().await;
-                let w = window_weak.clone();
-                slint::invoke_from_event_loop(move || {
-                    if let Some(win) = w.upgrade() {
-                        win.set_daemon_status(status.into());
-                    }
-                })
-                .ok();
-            });
+            tokio::spawn(control_daemon("stop", window_weak.clone()));
         });
     }
 
     {
         let window_weak = window.as_weak();
         window.on_restart_daemon(move || {
-            let window_weak = window_weak.clone();
-            tokio::spawn(async move {
-                systemctl(&["restart", "blacksharkd"]).await;
-                let status = daemon_status().await;
-                let w = window_weak.clone();
-                slint::invoke_from_event_loop(move || {
-                    if let Some(win) = w.upgrade() {
-                        win.set_daemon_status(status.into());
-                    }
-                })
-                .ok();
-            });
+            tokio::spawn(control_daemon("restart", window_weak.clone()));
         });
     }
 
