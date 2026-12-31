@@ -29,12 +29,20 @@ for pid in "${PIDS[@]}"; do
 done
 
 section "usb config-descriptor quirk"
-echo "usbcore.quirks=$(cat /sys/module/usbcore/parameters/quirks 2>/dev/null)"
+usb_quirks=$(cat /sys/module/usbcore/parameters/quirks 2>/dev/null)
+echo "usbcore.quirks=$usb_quirks"
 for d in /sys/bus/usb/devices/*; do
     [[ "$(cat "$d/idVendor" 2>/dev/null)" == 1532 ]] || continue
     q=$(cat "$d/quirks" 2>/dev/null) || continue
+    pid=$(cat "$d/idProduct")
     (( q & 0x80000 )) && state="active" || state="NOT active"
-    echo "1532:$(cat "$d/idProduct") quirks=$q ($state)"
+    echo "1532:$pid quirks=$q ($state)"
+    # The kernel XORs usbcore.quirks with its built-in table, so setting a built-in quirk removes it.
+    if [[ "$state" == "NOT active" && ",$usb_quirks," =~ ,1532:0*${pid#0}:[a-z]*r ]]; then
+        echo "  WARNING: usbcore.quirks sets this quirk, but it is not in effect. If your kernel has the fix"
+        echo "  built in (7.3.10+, 6.18.69+ or 6.12.123+ for 0577), the setting turns it OFF: remove it from the"
+        echo "  kernel command line, reboot and replug. On an older kernel, replug the dongle or update the kernel."
+    fi
 done
 
 section "hidraw nodes for supported dongles (1532:${PIDS[*]})"
